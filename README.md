@@ -97,7 +97,3 @@ Chúng tôi luôn chào đón các đóng góp! Nếu bạn muốn đóng góp c
 3.  Commit các thay đổi của bạn (`git commit -m 'Add some NewFeature'`).
 4.  Push branch của bạn lên (`git push origin feature/NewFeature`).
 5.  Mở một Pull Request.
-
-## 📄 Giấy phép
-
-Dự án này được cấp phép theo Giấy phép MIT.
