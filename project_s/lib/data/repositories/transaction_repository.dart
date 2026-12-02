@@ -6,31 +6,72 @@ import 'wallet_repository.dart';
 class TransactionRepository {
   final FirebaseFirestore _firestore;
   final FirebaseAuth _firebaseAuth;
-  final WalletRepository _walletRepository;
 
   TransactionRepository({
     required FirebaseFirestore firestore,
     required FirebaseAuth firebaseAuth,
-    required WalletRepository walletRepository,
-  })  : _firestore = firestore,
-        _firebaseAuth = firebaseAuth,
-        _walletRepository = walletRepository;
+    WalletRepository? walletRepository,
+  }) : _firestore = firestore,
+       _firebaseAuth = firebaseAuth;
+
+  User _requireAuthenticatedUser() {
+    final User? currentUser = _firebaseAuth.currentUser;
+    if (currentUser == null) {
+      throw Exception('Người dùng chưa đăng nhập');
+    }
+    return currentUser;
+  }
+
+  void _validateNonEmptyId(String id, String errorMessage) {
+    if (id.trim().isEmpty) {
+      throw Exception(errorMessage);
+    }
+  }
+
+  void _validateTransactionInput(TransactionModel transaction) {
+    if (transaction.amount.isNaN ||
+        transaction.amount.isInfinite ||
+        transaction.amount <= 0) {
+      throw Exception('Số tiền giao dịch phải lớn hơn 0');
+    }
+    _validateNonEmptyId(transaction.walletId, 'ID ví không hợp lệ');
+    if (transaction.title.trim().isEmpty && transaction.note.trim().isEmpty) {
+      throw Exception('Nội dung giao dịch không được để trống');
+    }
+  }
+
+  Map<String, dynamic> _extractOwnedWalletData(
+    DocumentSnapshot<Map<String, dynamic>> walletDoc,
+    String userId, {
+    String notFoundMessage = 'Ví không tồn tại',
+    String forbiddenMessage = 'Không có quyền truy cập ví này',
+  }) {
+    if (!walletDoc.exists) {
+      throw Exception(notFoundMessage);
+    }
+
+    final walletData = walletDoc.data();
+    if (walletData == null || walletData['userId'] != userId) {
+      throw Exception(forbiddenMessage);
+    }
+
+    return walletData;
+  }
 
   Future<List<TransactionModel>> getTransactions() async {
     try {
-      final User? currentUser = _firebaseAuth.currentUser;
-      if (currentUser == null) {
-        throw Exception('Người dùng chưa đăng nhập');
-      }
+      final User currentUser = _requireAuthenticatedUser();
 
-      final QuerySnapshot snapshot = await _firestore
-          .collection('transactions')
-          .where('userId', isEqualTo: currentUser.uid)
-          .get();
+      final QuerySnapshot snapshot =
+          await _firestore
+              .collection('transactions')
+              .where('userId', isEqualTo: currentUser.uid)
+              .get();
 
-      final List<TransactionModel> transactions = snapshot.docs
-          .map((doc) => TransactionModel.fromFirestore(doc))
-          .toList();
+      final List<TransactionModel> transactions =
+          snapshot.docs
+              .map((doc) => TransactionModel.fromFirestore(doc))
+              .toList();
 
       transactions.sort((a, b) {
         int dateComparison = b.date.compareTo(a.date);
@@ -46,22 +87,24 @@ class TransactionRepository {
     }
   }
 
-  Future<List<TransactionModel>> getTransactionsByWallet(String walletId) async {
+  Future<List<TransactionModel>> getTransactionsByWallet(
+    String walletId,
+  ) async {
     try {
-      final User? currentUser = _firebaseAuth.currentUser;
-      if (currentUser == null) {
-        throw Exception('Người dùng chưa đăng nhập');
-      }
+      final User currentUser = _requireAuthenticatedUser();
+      _validateNonEmptyId(walletId, 'ID ví không hợp lệ');
 
-      final QuerySnapshot snapshot = await _firestore
-          .collection('transactions')
-          .where('userId', isEqualTo: currentUser.uid)
-          .where('walletId', isEqualTo: walletId)
-          .get();
+      final QuerySnapshot snapshot =
+          await _firestore
+              .collection('transactions')
+              .where('userId', isEqualTo: currentUser.uid)
+              .where('walletId', isEqualTo: walletId)
+              .get();
 
-      final List<TransactionModel> transactions = snapshot.docs
-          .map((doc) => TransactionModel.fromFirestore(doc))
-          .toList();
+      final List<TransactionModel> transactions =
+          snapshot.docs
+              .map((doc) => TransactionModel.fromFirestore(doc))
+              .toList();
 
       transactions.sort((a, b) {
         int dateComparison = b.date.compareTo(a.date);
@@ -82,21 +125,26 @@ class TransactionRepository {
     DateTime endDate,
   ) async {
     try {
-      final User? currentUser = _firebaseAuth.currentUser;
-      if (currentUser == null) {
-        throw Exception('Người dùng chưa đăng nhập');
+      final User currentUser = _requireAuthenticatedUser();
+      if (startDate.isAfter(endDate)) {
+        throw Exception('Ngày bắt đầu không được lớn hơn ngày kết thúc');
       }
 
-      final QuerySnapshot snapshot = await _firestore
-          .collection('transactions')
-          .where('userId', isEqualTo: currentUser.uid)
-          .where('date', isGreaterThanOrEqualTo: Timestamp.fromDate(startDate))
-          .where('date', isLessThanOrEqualTo: Timestamp.fromDate(endDate))
-          .get();
+      final QuerySnapshot snapshot =
+          await _firestore
+              .collection('transactions')
+              .where('userId', isEqualTo: currentUser.uid)
+              .where(
+                'date',
+                isGreaterThanOrEqualTo: Timestamp.fromDate(startDate),
+              )
+              .where('date', isLessThanOrEqualTo: Timestamp.fromDate(endDate))
+              .get();
 
-      final List<TransactionModel> transactions = snapshot.docs
-          .map((doc) => TransactionModel.fromFirestore(doc))
-          .toList();
+      final List<TransactionModel> transactions =
+          snapshot.docs
+              .map((doc) => TransactionModel.fromFirestore(doc))
+              .toList();
 
       transactions.sort((a, b) {
         int dateComparison = b.date.compareTo(a.date);
@@ -114,45 +162,41 @@ class TransactionRepository {
 
   Future<void> addTransaction(TransactionModel transaction) async {
     try {
-      final User? currentUser = _firebaseAuth.currentUser;
-      if (currentUser == null) {
-        throw Exception('Người dùng chưa đăng nhập');
-      }
+      final User currentUser = _requireAuthenticatedUser();
+      _validateTransactionInput(transaction);
 
+      final DateTime now = DateTime.now();
       final TransactionModel newTransaction = transaction.copyWith(
         userId: currentUser.uid,
-        createdAt: DateTime.now(),
-        updatedAt: DateTime.now(),
+        createdAt: now,
+        updatedAt: now,
       );
 
-      await _firestore.runTransaction((transaction) async {
-        final walletRef = _firestore.collection('wallets').doc(newTransaction.walletId);
-        final walletDoc = await transaction.get(walletRef);
+      await _firestore.runTransaction((firestoreTransaction) async {
+        final walletRef = _firestore
+            .collection('wallets')
+            .doc(newTransaction.walletId);
+        final walletDoc = await firestoreTransaction.get(walletRef);
 
-        if (!walletDoc.exists) {
-          throw Exception('Ví không tồn tại');
-        }
-
-        final walletData = walletDoc.data() as Map<String, dynamic>;
-        final currentBalance = (walletData['balance'] ?? 0.0).toDouble();
-
-        double newBalance = currentBalance;
-        if (newTransaction.type == TransactionType.income) {
-          newBalance += newTransaction.amount;
-        } else {
-          newBalance -= newTransaction.amount;
-        }
+        final walletData = _extractOwnedWalletData(walletDoc, currentUser.uid);
+        final double currentBalance = (walletData['balance'] ?? 0.0).toDouble();
+        final double newBalance =
+            currentBalance + _transactionImpact(newTransaction);
 
         final transactionRef = _firestore.collection('transactions').doc();
-        transaction.set(transactionRef, newTransaction.toFirestore());
+        firestoreTransaction.set(transactionRef, newTransaction.toFirestore());
 
-        transaction.update(walletRef, {
+        firestoreTransaction.update(walletRef, {
           'balance': newBalance,
-          'updatedAt': Timestamp.fromDate(DateTime.now()),
+          'updatedAt': Timestamp.fromDate(now),
         });
       });
     } on FirebaseException catch (e) {
-      throw Exception('Lỗi khi thêm giao dịch: ${e.message}');
+      if (e.code == 'permission-denied') {
+        throw Exception('Không có quyền thêm giao dịch này');
+      } else {
+        throw Exception('Lỗi khi thêm giao dịch: ${e.message}');
+      }
     } catch (e) {
       throw Exception('Lỗi không xác định: $e');
     }
@@ -160,41 +204,105 @@ class TransactionRepository {
 
   Future<void> updateTransaction(TransactionModel transaction) async {
     try {
-      if (transaction.id == null) {
-        throw Exception('ID giao dịch không hợp lệ');
-      }
+      _validateNonEmptyId(transaction.id ?? '', 'ID giao dịch không hợp lệ');
+      _validateTransactionInput(transaction);
+      final User currentUser = _requireAuthenticatedUser();
 
-      final User? currentUser = _firebaseAuth.currentUser;
-      if (currentUser == null) {
-        throw Exception('Người dùng chưa đăng nhập');
-      }
+      await _firestore.runTransaction((firestoreTransaction) async {
+        final transactionRef = _firestore
+            .collection('transactions')
+            .doc(transaction.id);
+        final oldDoc = await firestoreTransaction.get(transactionRef);
 
-      final DocumentSnapshot oldDoc = await _firestore
-          .collection('transactions')
-          .doc(transaction.id)
-          .get();
+        if (!oldDoc.exists) {
+          throw Exception('Giao dịch không tồn tại');
+        }
 
-      if (!oldDoc.exists) {
-        throw Exception('Giao dịch không tồn tại');
-      }
+        final TransactionModel oldTransaction = TransactionModel.fromFirestore(
+          oldDoc,
+        );
 
-      final TransactionModel oldTransaction = TransactionModel.fromFirestore(oldDoc);
+        if (oldTransaction.userId != currentUser.uid) {
+          throw Exception('Không có quyền cập nhật giao dịch này');
+        }
 
-      if (oldTransaction.userId != currentUser.uid) {
-        throw Exception('Không có quyền cập nhật giao dịch này');
-      }
+        _validateNonEmptyId(oldTransaction.walletId, 'ID ví cũ không hợp lệ');
 
-      final TransactionModel updatedTransaction = transaction.copyWith(
-        createdAt: DateTime.now(),
-      );
+        final oldWalletRef = _firestore
+            .collection('wallets')
+            .doc(oldTransaction.walletId);
+        final oldWalletDoc = await firestoreTransaction.get(oldWalletRef);
 
-      await _firestore
-          .collection('transactions')
-          .doc(transaction.id)
-          .update(updatedTransaction.toFirestore());
+        final oldWalletData = _extractOwnedWalletData(
+          oldWalletDoc,
+          currentUser.uid,
+          notFoundMessage: 'Ví cũ không tồn tại',
+          forbiddenMessage: 'Không có quyền truy cập ví cũ',
+        );
 
-      await _revertWalletBalance(oldTransaction);
-      await _updateWalletBalance(updatedTransaction);
+        final DateTime now = DateTime.now();
+        final TransactionModel updatedTransaction = transaction.copyWith(
+          userId: oldTransaction.userId,
+          createdAt: oldTransaction.createdAt,
+          updatedAt: now,
+        );
+
+        final double oldImpact = _transactionImpact(oldTransaction);
+        final double newImpact = _transactionImpact(updatedTransaction);
+
+        final bool isSameWallet =
+            oldTransaction.walletId == updatedTransaction.walletId;
+
+        if (isSameWallet) {
+          final double currentBalance =
+              (oldWalletData['balance'] ?? 0.0).toDouble();
+          final double newBalance = currentBalance - oldImpact + newImpact;
+
+          firestoreTransaction.update(
+            transactionRef,
+            updatedTransaction.toFirestore(),
+          );
+          firestoreTransaction.update(oldWalletRef, {
+            'balance': newBalance,
+            'updatedAt': Timestamp.fromDate(now),
+          });
+        } else {
+          final newWalletRef = _firestore
+              .collection('wallets')
+              .doc(updatedTransaction.walletId);
+          final newWalletDoc = await firestoreTransaction.get(newWalletRef);
+
+          final newWalletData = _extractOwnedWalletData(
+            newWalletDoc,
+            currentUser.uid,
+            notFoundMessage: 'Ví mới không tồn tại',
+            forbiddenMessage: 'Không có quyền truy cập ví mới',
+          );
+
+          final double oldWalletCurrentBalance =
+              (oldWalletData['balance'] ?? 0.0).toDouble();
+          final double oldWalletNewBalance =
+              oldWalletCurrentBalance - oldImpact;
+
+          final double newWalletCurrentBalance =
+              (newWalletData['balance'] ?? 0.0).toDouble();
+          final double newWalletNewBalance =
+              newWalletCurrentBalance + newImpact;
+
+          firestoreTransaction.update(
+            transactionRef,
+            updatedTransaction.toFirestore(),
+          );
+          firestoreTransaction.update(oldWalletRef, {
+            'balance': oldWalletNewBalance,
+            'updatedAt': Timestamp.fromDate(now),
+          });
+          firestoreTransaction.update(newWalletRef, {
+            'balance': newWalletNewBalance,
+            'updatedAt': Timestamp.fromDate(now),
+          });
+        }
+      });
     } on FirebaseException catch (e) {
       if (e.code == 'permission-denied') {
         throw Exception('Không có quyền cập nhật giao dịch này');
@@ -206,34 +314,54 @@ class TransactionRepository {
     }
   }
 
+  double _transactionImpact(TransactionModel transaction) {
+    return transaction.type == TransactionType.income
+        ? transaction.amount
+        : -transaction.amount;
+  }
+
   Future<void> deleteTransaction(String transactionId) async {
     try {
-      final User? currentUser = _firebaseAuth.currentUser;
-      if (currentUser == null) {
-        throw Exception('Người dùng chưa đăng nhập');
-      }
+      _validateNonEmptyId(transactionId, 'ID giao dịch không hợp lệ');
+      final User currentUser = _requireAuthenticatedUser();
 
-      final DocumentSnapshot doc = await _firestore
-          .collection('transactions')
-          .doc(transactionId)
-          .get();
+      await _firestore.runTransaction((firestoreTransaction) async {
+        final transactionRef = _firestore
+            .collection('transactions')
+            .doc(transactionId);
+        final doc = await firestoreTransaction.get(transactionRef);
 
-      if (!doc.exists) {
-        throw Exception('Giao dịch không tồn tại');
-      }
+        if (!doc.exists) {
+          throw Exception('Giao dịch không tồn tại');
+        }
 
-      final TransactionModel transaction = TransactionModel.fromFirestore(doc);
+        final TransactionModel transaction = TransactionModel.fromFirestore(
+          doc,
+        );
 
-      if (transaction.userId != currentUser.uid) {
-        throw Exception('Không có quyền xóa giao dịch này');
-      }
+        if (transaction.userId != currentUser.uid) {
+          throw Exception('Không có quyền xóa giao dịch này');
+        }
 
-      await _firestore
-          .collection('transactions')
-          .doc(transactionId)
-          .delete();
+        _validateNonEmptyId(transaction.walletId, 'ID ví không hợp lệ');
 
-      await _revertWalletBalance(transaction);
+        final walletRef = _firestore
+            .collection('wallets')
+            .doc(transaction.walletId);
+        final walletDoc = await firestoreTransaction.get(walletRef);
+
+        final walletData = _extractOwnedWalletData(walletDoc, currentUser.uid);
+
+        final double currentBalance = (walletData['balance'] ?? 0.0).toDouble();
+        final double newBalance =
+            currentBalance - _transactionImpact(transaction);
+
+        firestoreTransaction.delete(transactionRef);
+        firestoreTransaction.update(walletRef, {
+          'balance': newBalance,
+          'updatedAt': Timestamp.fromDate(DateTime.now()),
+        });
+      });
     } on FirebaseException catch (e) {
       if (e.code == 'permission-denied') {
         throw Exception('Không có quyền xóa giao dịch này');
@@ -247,15 +375,11 @@ class TransactionRepository {
 
   Future<TransactionModel?> getTransactionById(String transactionId) async {
     try {
-      final User? currentUser = _firebaseAuth.currentUser;
-      if (currentUser == null) {
-        throw Exception('Người dùng chưa đăng nhập');
-      }
+      final User currentUser = _requireAuthenticatedUser();
+      _validateNonEmptyId(transactionId, 'ID giao dịch không hợp lệ');
 
-      final DocumentSnapshot doc = await _firestore
-          .collection('transactions')
-          .doc(transactionId)
-          .get();
+      final DocumentSnapshot doc =
+          await _firestore.collection('transactions').doc(transactionId).get();
 
       if (!doc.exists) {
         return null;
@@ -272,54 +396,6 @@ class TransactionRepository {
       throw Exception('Lỗi khi lấy giao dịch: ${e.message}');
     } catch (e) {
       throw Exception('Lỗi không xác định: $e');
-    }
-  }
-
-  Future<void> _updateWalletBalance(TransactionModel transaction) async {
-    try {
-      final wallet = await _walletRepository.getWalletById(transaction.walletId);
-      if (wallet == null) {
-        throw Exception('Ví không tồn tại');
-      }
-
-      double newBalance = wallet.balance;
-      if (transaction.type == TransactionType.income) {
-        newBalance += transaction.amount;
-      } else {
-        newBalance -= transaction.amount;
-      }
-
-      final updatedWallet = wallet.copyWith(
-        balance: newBalance,
-      );
-
-      await _walletRepository.updateWallet(updatedWallet);
-    } catch (e) {
-      throw Exception('Lỗi khi cập nhật số dư ví: $e');
-    }
-  }
-
-  Future<void> _revertWalletBalance(TransactionModel transaction) async {
-    try {
-      final wallet = await _walletRepository.getWalletById(transaction.walletId);
-      if (wallet == null) {
-        throw Exception('Ví không tồn tại');
-      }
-
-      double newBalance = wallet.balance;
-      if (transaction.type == TransactionType.income) {
-        newBalance -= transaction.amount; 
-      } else {
-        newBalance += transaction.amount; 
-      }
-
-      final updatedWallet = wallet.copyWith(
-        balance: newBalance,
-      );
-
-      await _walletRepository.updateWallet(updatedWallet);
-    } catch (e) {
-      throw Exception('Lỗi khi hoàn tác số dư ví: $e');
     }
   }
 
